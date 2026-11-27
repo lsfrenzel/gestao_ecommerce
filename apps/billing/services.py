@@ -258,6 +258,90 @@ def reprice_active_subscription(company: Company, *, request=None, actor=None) -
     return f"A cobrança mensal no Mercado Pago passou para {format_brl(q['amount'])}."
 
 
+PLAN_CHANGE_SUBSCRIPTION, PLAN_CHANGE_COURTESY, PLAN_CHANGE_TRIAL = "subscription", "courtesy", "trial"
+PLAN_CHANGE_MODES = [
+    (PLAN_CHANGE_SUBSCRIPTION, "Trocar o plano da assinatura atual (ajusta a cobrança no Mercado Pago)"),
+    (PLAN_CHANGE_COURTESY, "Liberar sem cobrança (cortesia)"),
+    (PLAN_CHANGE_TRIAL, "Teste grátis até uma data"),
+]
+
+
+@transaction.atomic
+def admin_change_plan(company: Company, plan: Plan, *, mode: str, until=None, user=None, request=None) -> str:
+    """
+    Troca de plano feita pelo SUPER ADMIN. Retorna a mensagem para a tela; levanta BillingError se não for possível.
+
+    - subscription: a empresa tem assinatura ativa → o plano e o valor mudam também no Mercado Pago (o cupom
+      vigente é considerado). Sem isso o Mercado Pago seguiria cobrando o plano antigo e a próxima notificação
+      devolveria o plano antigo à empresa.
+    - courtesy: libera o plano sem cobrança, para sempre (até nova alteração) ou até `until`.
+    - trial: teste grátis no plano até `until`.
+    """
+    company = Company.objects.select_for_update().get(pk=company.pk)
+    sub = current_subscription(company)
+    paid_active = bool(sub and sub.status == S.AUTHORIZED and sub.mp_preapproval_id)
+    before = {"plano": str(company.plan or ""), "situacao": company.status}
+    today = timezone.localdate()
+
+    if mode == PLAN_CHANGE_SUBSCRIPTION:
+        if not sub or not sub.is_active:
+            raise BillingError("A empresa não tem assinatura ativa. Use “Liberar sem cobrança” ou “Teste grátis”.")
+        if sub.plan_id == plan.pk:
+            raise BillingError(f"A assinatura já está no plano {plan.name}.")
+        q = quote(company, plan)
+        if paid_active:
+            if q["free"]:
+                raise BillingError("Com o cupom atual o novo plano ficaria gratuito, o que o Mercado Pago não aceita "
+                                   "numa assinatura em andamento. Use “Liberar sem cobrança”.")
+            amount = q["amount"]
+            try:
+                gateway.update_amount(sub.mp_preapproval_id, amount)
+            except gateway.GatewayError as exc:
+                raise BillingError(f"O Mercado Pago não aceitou a troca agora ({exc}). Nada foi alterado.") from exc
+            sub.amount = amount
+            message = f"Plano trocado para {plan.name}. A cobrança mensal no Mercado Pago passou para {format_brl(amount)}."
+        else:  # assinatura gratuita (cupom 100%): não há cobrança a ajustar
+            message = f"Plano trocado para {plan.name} (assinatura gratuita)."
+        sub.plan, sub.full_amount, sub.discount_percent = plan, q["full_amount"], q["discount_percent"]
+        sub.coupon_redemption, sub.discount_until = q["redemption"], q["discount_until"]
+        sub.save(update_fields=["plan", "amount", "full_amount", "discount_percent", "coupon_redemption",
+                                "discount_until", "updated_at"])
+        company.plan = plan
+        company.save(update_fields=["plan", "updated_at"])
+    else:
+        if paid_active:
+            raise BillingError("A empresa paga uma assinatura ativa no Mercado Pago. Use “Trocar o plano da assinatura "
+                               "atual” ou cancele a assinatura antes de liberar outro plano.")
+        if until is not None and until < today:
+            raise BillingError("A data precisa ser hoje ou depois.")
+        company.plan = plan
+        if mode == PLAN_CHANGE_TRIAL:
+            if until is None:
+                raise BillingError("Informe até quando vai o teste grátis.")
+            company.trial_ends_at, company.access_until = until, None
+            new_status = Company.Status.TRIAL
+            message = f"Teste grátis do plano {plan.name} liberado até {until:%d/%m/%Y}."
+        elif until is not None:
+            # Acesso com prazo: depois da data a empresa precisa assinar (mesmo mecanismo do fim de assinatura).
+            company.trial_ends_at, company.access_until = None, until
+            new_status = Company.Status.PENDING
+            message = f"Plano {plan.name} liberado sem cobrança até {until:%d/%m/%Y}."
+        else:
+            company.trial_ends_at, company.access_until = None, None
+            new_status = Company.Status.ACTIVE
+            message = f"Plano {plan.name} liberado sem cobrança, sem data de término."
+        if company.status != Company.Status.SUSPENDED:
+            company.status = new_status
+        else:
+            message += " A empresa continua suspensa."
+        company.save(update_fields=["plan", "status", "trial_ends_at", "access_until", "updated_at"])
+
+    log_action("platform.plan_change", request=request, actor=user, company=company, target=company, platform=True,
+               details={"antes": before, "depois": {"plano": plan.name, "situacao": company.status},
+                        "modo": mode, "ate": str(until or "")})
+    return message
+
+
 def apply_coupon_expirations() -> int:
     """Cupons de 50% com prazo vencido: o valor da assinatura volta ao preço cheio no Mercado Pago."""
     today = timezone.localdate()

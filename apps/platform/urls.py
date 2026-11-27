@@ -17,6 +17,7 @@ urlpatterns = [
     path("empresas/", views.companies, name="companies"),
     path("empresas/<int:pk>/", views.company_detail, name="company_detail"),
     path("empresas/<int:pk>/atualizar/", views.company_update, name="company_update"),
+    path("empresas/<int:pk>/plano/", views.company_change_plan, name="company_change_plan"),
     path("empresas/<int:pk>/cupom/", views.company_coupon, name="company_coupon"),
     path("cupons/", views.coupons, name="coupons"),
     path("cupons/novo/", views.coupon_form, name="coupon_new"),

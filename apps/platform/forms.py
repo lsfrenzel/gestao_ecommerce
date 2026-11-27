@@ -24,7 +24,8 @@ class PlanForm(StyledFormMixin, forms.ModelForm):
 
 
 class CompanyPlanForm(StyledForm):
-    plan = forms.ModelChoiceField(label="Plano", queryset=Plan.objects.filter(is_active=True), required=False)
+    """Situação da conta (suspender/reativar e prazos). A troca de plano usa ChangePlanForm."""
+
     status = forms.ChoiceField(label="Situação", choices=Company.Status.choices)
     trial_ends_at = forms.DateField(label="Fim do período de teste", required=False, widget=DateInput())
     suspended_reason = forms.CharField(label="Motivo da suspensão", max_length=200, required=False)
@@ -34,6 +35,23 @@ class CompanyPlanForm(StyledForm):
         if cleaned.get("status") == Company.Status.SUSPENDED and not cleaned.get("suspended_reason"):
             self.add_error("suspended_reason", "Informe o motivo da suspensão.")
         return cleaned
+
+
+class ChangePlanForm(StyledForm):
+    plan = forms.ModelChoiceField(label="Novo plano", queryset=Plan.objects.filter(is_active=True),
+                                  empty_label="Escolha o plano")
+    mode = forms.ChoiceField(label="Como liberar", widget=forms.RadioSelect)
+    until = forms.DateField(label="Até quando", required=False, widget=DateInput(),
+                            help_text="Obrigatório no teste grátis. Na cortesia, vazio = sem data de término.")
+    next = forms.CharField(required=False, widget=forms.HiddenInput)
+
+    def __init__(self, *args, has_subscription: bool = False, **kwargs):
+        from apps.billing.services import PLAN_CHANGE_COURTESY, PLAN_CHANGE_MODES, PLAN_CHANGE_SUBSCRIPTION
+
+        super().__init__(*args, **kwargs)
+        modes = [m for m in PLAN_CHANGE_MODES if has_subscription or m[0] != PLAN_CHANGE_SUBSCRIPTION]
+        self.fields["mode"].choices = modes
+        self.fields["mode"].initial = PLAN_CHANGE_SUBSCRIPTION if has_subscription else PLAN_CHANGE_COURTESY
 
 
 class BlockForm(StyledForm):

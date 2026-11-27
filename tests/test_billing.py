@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from apps.billing import gateway
 from apps.billing.models import Subscription, SubscriptionPayment, WebhookEvent
-from apps.billing.services import apply_coupon_expirations
+from apps.billing.services import activate, apply_coupon_expirations
 from apps.companies.models import ApiToken, Company, Coupon, Plan
 from apps.companies.services import CouponError, redeem_coupon, remove_coupon
 
@@ -551,3 +551,115 @@ class ActiveSubscriptionCouponTests(BillingTestCase):
         with mock.patch(GW + "update_amount"):
             response = self.client.post(reverse("companies:subscription"), {"code": "METADE"}, follow=True)
         self.assertContains(response, "A cobrança mensal no Mercado Pago passou para R$ 64,95")
+
+
+class AdminChangePlanTests(BillingTestCase):
+    """SUPER ADMIN troca o plano: assinatura ativa (ajusta Mercado Pago), cortesia e teste grátis."""
+
+    def setUp(self):
+        super().setUp()
+        self.advanced = Plan.objects.create(name="Avançado", monthly_price=D("299.90"), features=[], is_active=True)
+        self.root = make_user(email="root-plano@exemplo.test", is_superuser=True, is_staff=True)
+        self.client.force_login(self.root)
+        self.company = make_company(plan=self.pro)
+
+    def post(self, plan, mode, until="", next_url=""):
+        prefix = f"plano-{self.company.pk}"
+        return self.client.post(reverse("platform:company_change_plan", args=[self.company.pk]), {
+            f"{prefix}-plan": plan.pk, f"{prefix}-mode": mode, f"{prefix}-until": until, f"{prefix}-next": next_url},
+            follow=True)
+
+    def active_subscription(self):
+        self.company.status = Company.Status.ACTIVE
+        self.company.save()
+        return Subscription.objects.create(company=self.company, plan=self.pro, full_amount=D("129.90"),
+                                           amount=D("129.90"), status=Subscription.Status.AUTHORIZED,
+                                           mp_preapproval_id="pre-troca", payer_email="a@b.test")
+
+    def test_change_active_subscription_updates_mercado_pago(self):
+        sub = self.active_subscription()
+        with mock.patch(GW + "update_amount") as update:
+            response = self.post(self.advanced, "subscription")
+        update.assert_called_once_with("pre-troca", D("299.90"))
+        self.assertContains(response, "A cobrança mensal no Mercado Pago passou para R$ 299,90")
+        sub.refresh_from_db()
+        self.company.refresh_from_db()
+        self.assertEqual((sub.plan, sub.amount, self.company.plan), (self.advanced, D("299.90"), self.advanced))
+        # Uma notificação posterior do Mercado Pago não devolve o plano antigo.
+        activate(sub)
+        self.company.refresh_from_db()
+        self.assertEqual(self.company.plan, self.advanced)
+
+    def test_change_keeps_coupon_on_new_plan(self):
+        sub = self.active_subscription()
+        coupon = Coupon.objects.create(code="AV1", discount_percent=0, fixed_price=D("1.00"))
+        coupon.plans.add(self.advanced)
+        with mock.patch(GW + "update_amount"):
+            redeem_coupon(self.company, "AV1")  # não vale para o Profissional: valor não muda
+        with mock.patch(GW + "update_amount") as update:
+            self.post(self.advanced, "subscription")
+        update.assert_called_once_with("pre-troca", D("1.00"))
+        sub.refresh_from_db()
+        self.assertEqual(sub.amount, D("1.00"))
+
+    def test_gateway_failure_changes_nothing(self):
+        sub = self.active_subscription()
+        with mock.patch(GW + "update_amount", side_effect=gateway.GatewayError("fora do ar")):
+            response = self.post(self.advanced, "subscription")
+        self.assertContains(response, "Nada foi alterado")
+        sub.refresh_from_db()
+        self.company.refresh_from_db()
+        self.assertEqual((sub.plan, self.company.plan), (self.pro, self.pro))
+
+    def test_courtesy_restores_access_of_blocked_company(self):
+        self.company.status, self.company.trial_ends_at = Company.Status.PENDING, None
+        self.company.save()
+        self.assertFalse(self.company.has_access)
+        response = self.post(self.advanced, "courtesy")
+        self.assertContains(response, "liberado sem cobrança, sem data de término")
+        self.company.refresh_from_db()
+        self.assertEqual((self.company.plan, self.company.status), (self.advanced, Company.Status.ACTIVE))
+        self.assertTrue(self.company.has_access)
+
+    def test_courtesy_until_date_expires(self):
+        until = timezone.localdate() + timedelta(days=30)
+        self.post(self.advanced, "courtesy", until.isoformat())
+        self.company.refresh_from_db()
+        self.assertEqual((self.company.status, self.company.access_until), (Company.Status.PENDING, until))
+        self.assertTrue(self.company.has_access)
+        Company.objects.filter(pk=self.company.pk).update(access_until=timezone.localdate() - timedelta(days=1))
+        self.company.refresh_from_db()
+        self.assertFalse(self.company.has_access)
+
+    def test_trial_requires_date(self):
+        response = self.post(self.advanced, "trial")
+        self.assertContains(response, "Informe até quando")
+        until = timezone.localdate() + timedelta(days=7)
+        self.post(self.advanced, "trial", until.isoformat())
+        self.company.refresh_from_db()
+        self.assertEqual((self.company.plan, self.company.status, self.company.trial_ends_at),
+                         (self.advanced, Company.Status.TRIAL, until))
+
+    def test_courtesy_blocked_while_paying(self):
+        self.active_subscription()
+        response = self.post(self.advanced, "courtesy")
+        self.assertContains(response, "paga uma assinatura ativa")
+        self.company.refresh_from_db()
+        self.assertEqual(self.company.plan, self.pro)
+
+    def test_from_user_page_returns_there(self):
+        user_url = reverse("platform:user_detail", args=[self.company.owner.pk])
+        page = self.client.get(user_url)
+        self.assertContains(page, f"Trocar plano — {self.company}")
+        response = self.post(self.advanced, "courtesy", next_url=user_url)
+        self.assertRedirects(response, user_url)
+        # next externo é ignorado
+        response = self.post(self.pro, "courtesy", next_url="https://evil.example/")
+        self.assertRedirects(response, reverse("platform:company_detail", args=[self.company.pk]))
+
+    def test_only_superadmin(self):
+        self.client.force_login(self.company.owner)
+        prefix = f"plano-{self.company.pk}"
+        response = self.client.post(reverse("platform:company_change_plan", args=[self.company.pk]),
+                                    {f"{prefix}-plan": self.advanced.pk, f"{prefix}-mode": "courtesy"})
+        self.assertEqual(response.status_code, 403)

@@ -18,6 +18,7 @@ from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncDate, TruncMonth
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
@@ -33,7 +34,8 @@ from apps.core.permissions import superadmin_required
 from apps.products.models import Product
 from apps.sales.models import SalesOrder
 
-from .forms import ApplyCouponForm, BlockForm, CompanyPlanForm, CouponForm, CreateUserForm, InviteUserForm, PlanForm
+from .forms import (ApplyCouponForm, BlockForm, ChangePlanForm, CompanyPlanForm, CouponForm, CreateUserForm,
+                    InviteUserForm, PlanForm)
 
 User = get_user_model()
 
@@ -147,8 +149,14 @@ def users(request):
 @superadmin_required
 def user_detail(request, pk):
     user = get_object_or_404(User, pk=pk)
+    memberships = list(user.memberships.select_related("company", "company__plan"))
+    next_url = reverse("platform:user_detail", args=[pk])
+    for m in memberships:
+        sub = current_subscription(m.company)
+        m.plan_form = _change_plan_form(m.company, sub, next_url)
+        m.subscription = sub
     return render(request, "platform/user_detail.html", {
-        "obj": user, "memberships": user.memberships.select_related("company", "company__plan"),
+        "obj": user, "memberships": memberships,
         "logins": user.login_events.all()[:10], "block_form": BlockForm(),
         "logs": AuditLog.objects.filter(Q(actor=user) | Q(target_type="User", target_id=str(user.pk)))[:15],
     })
@@ -248,18 +256,54 @@ def company_detail(request, pk):
     sales = SalesOrder.objects.filter(company=company, status__in=SalesOrder.REVENUE_STATUSES)
     agg_total = sales.aggregate(n=Count("id"), total=Sum("total"))
     agg_30 = sales.filter(order_date__gte=since).aggregate(n=Count("id"), total=Sum("total"))
-    form = CompanyPlanForm(initial={"plan": company.plan_id, "status": company.status,
-                                    "trial_ends_at": company.trial_ends_at,
+    form = CompanyPlanForm(initial={"status": company.status, "trial_ends_at": company.trial_ends_at,
                                     "suspended_reason": company.suspended_reason})
+    subscription = current_subscription(company)
     return render(request, "platform/company_detail.html", {
+        "plan_form": _change_plan_form(company, subscription),
         "company": company, "members": company.memberships.select_related("user"),
         "products_n": Product.objects.filter(company=company).count(),
         "sales_total": agg_total, "sales_30": agg_30, "form": form,
         "logs": AuditLog.objects.filter(company=company, platform_scope=True)[:15],
         "redemption": company.active_redemption, "coupon_form": ApplyCouponForm(),
         "coupon_history": company.coupon_redemptions.select_related("coupon")[:10],
-        "subscription": current_subscription(company),
+        "subscription": subscription,
     })
+
+
+def _change_plan_form(company, subscription=None, next_url=""):
+    return ChangePlanForm(has_subscription=bool(subscription and subscription.is_active),
+                          initial={"plan": company.plan_id, "next": next_url},
+                          prefix=f"plano-{company.pk}")
+
+
+@superadmin_required
+@require_POST
+def company_change_plan(request, pk):
+    from django.utils.http import url_has_allowed_host_and_scheme
+
+    from apps.billing.services import BillingError, admin_change_plan
+
+    company = get_object_or_404(Company, pk=pk)
+    subscription = current_subscription(company)
+    form = ChangePlanForm(request.POST, has_subscription=bool(subscription and subscription.is_active),
+                          prefix=f"plano-{company.pk}")
+    next_url = request.POST.get(f"plano-{company.pk}-next", "")
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}) or             not next_url.startswith("/plataforma/"):
+        next_url = reverse("platform:company_detail", args=[pk])
+    if not form.is_valid():
+        for errors in form.errors.values():
+            for e in errors:
+                messages.error(request, e)
+        return redirect(next_url)
+    try:
+        message = admin_change_plan(company, form.cleaned_data["plan"], mode=form.cleaned_data["mode"],
+                                    until=form.cleaned_data["until"], user=request.user, request=request)
+    except BillingError as exc:
+        messages.error(request, f"{company}: {exc}")
+    else:
+        messages.success(request, f"{company}: {message}")
+    return redirect(next_url)
 
 
 @superadmin_required
@@ -272,15 +316,12 @@ def company_update(request, pk):
             for e in errors:
                 messages.error(request, e)
         return redirect("platform:company_detail", pk=pk)
-    before = {"plano": str(company.plan or ""), "situacao": company.status,
-              "fim_teste": str(company.trial_ends_at or "")}
-    company.plan = form.cleaned_data["plan"]
+    before = {"situacao": company.status, "fim_teste": str(company.trial_ends_at or "")}
     company.status = form.cleaned_data["status"]
     company.trial_ends_at = form.cleaned_data["trial_ends_at"]
     company.suspended_reason = form.cleaned_data["suspended_reason"] if company.is_suspended else ""
     company.save()
-    after = {"plano": str(company.plan or ""), "situacao": company.status,
-             "fim_teste": str(company.trial_ends_at or "")}
+    after = {"situacao": company.status, "fim_teste": str(company.trial_ends_at or "")}
     log_action("platform.company_update", request=request, company=company, target=company, platform=True,
                details={"antes": before, "depois": after, "motivo": company.suspended_reason})
     messages.success(request, "Empresa atualizada.")

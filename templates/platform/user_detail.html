@@ -36,6 +36,12 @@
       <thead><tr><th>Empresa</th><th>Perfil</th><th>Plano</th><th>Vínculo</th></tr></thead>
       <tbody>{% for m in memberships %}<tr><td><a href="{% url 'platform:company_detail' m.company.pk %}">{{ m.company }}</a></td><td class="small">{{ m.get_role_display }}</td><td class="small">{{ m.company.plan|default:"—" }}</td><td class="small">{% if m.is_active %}ativo{% else %}inativo{% endif %}</td></tr>
       {% empty %}<tr><td colspan="4" class="text-secondary">Sem empresa vinculada.</td></tr>{% endfor %}</tbody></table></div>
+    {% for m in memberships %}
+    <div class="card mb-3"><div class="card-header">Trocar plano — {{ m.company }}</div><div class="card-body">
+      {% include "platform/_change_plan.html" with company=m.company plan_form=m.plan_form subscription=m.subscription %}
+      <div class="small text-secondary mt-2">O plano é da empresa: a troca vale para todos os usuários de {{ m.company }}.</div>
+    </div></div>
+    {% endfor %}
     <div class="card mb-3"><div class="card-header">Últimos acessos</div><ul class="list-group list-group-flush small">
       {% for l in logins %}<li class="list-group-item">{{ l.created_at|date:"d/m/Y H:i" }} · IP {{ l.ip_address|default:"—" }}</li>{% empty %}<li class="list-group-item text-secondary">Nenhum acesso.</li>{% endfor %}</ul></div>
     <div class="card"><div class="card-header">Auditoria relacionada</div><ul class="list-group list-group-flush small">

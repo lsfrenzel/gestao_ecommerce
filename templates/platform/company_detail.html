@@ -12,12 +12,15 @@
 </div>
 <div class="row g-3">
   <div class="col-lg-5">
-    <div class="card mb-3"><div class="card-header">Situação da conta e plano</div><div class="card-body">
+    <div class="card mb-3" id="trocar-plano"><div class="card-header">Trocar plano</div><div class="card-body">
+      {% include "platform/_change_plan.html" with plan_form=plan_form subscription=subscription %}
+      <div class="small text-secondary mt-2">Com assinatura ativa, a troca ajusta o valor no Mercado Pago (considerando o cupom). Cortesia e teste grátis liberam o acesso sem cobrança.</div>
+    </div></div>
+    <div class="card mb-3"><div class="card-header">Situação da conta</div><div class="card-body">
       <form method="post" action="{% url 'platform:company_update' company.pk %}" data-confirm="Confirmar as alterações na conta desta empresa?">{% csrf_token %}
         {% for field in form %}{% include "partials/field.html" %}{% endfor %}
-        <button class="btn btn-primary">Salvar</button>
+        <button class="btn btn-outline-primary">Salvar situação</button>
       </form>
-      <div class="small text-secondary mt-2">Alterar o plano aqui não muda a assinatura no Mercado Pago: a empresa assina ou troca de plano em Configurações → Assinatura. O cupom aplicado vale para a próxima assinatura feita pela empresa.</div>
     </div></div>
     <div class="card mb-3"><div class="card-header">Assinatura e cupom</div><div class="card-body">
       {% if subscription %}<div class="small mb-2">Mercado Pago: <span class="badge text-bg-{{ subscription.status_color }}">{{ subscription.get_status_display }}</span>

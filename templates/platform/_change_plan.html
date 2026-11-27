@@ -1,0 +1,12 @@
+{% load ui %}
+<div class="small mb-2">Hoje: <strong>{{ company.plan|default:"sem plano" }}</strong> · {{ company.get_status_display }}
+  {% if company.trial_ends_at and company.status == "trial" %} até {{ company.trial_ends_at|date:"d/m/Y" }}{% endif %}
+  {% if company.access_until %} · acesso até {{ company.access_until|date:"d/m/Y" }}{% endif %}
+  {% if subscription %}<br>Assinatura: {{ subscription.get_status_display|lower }} · plano {{ subscription.plan.name }} · {{ subscription.amount|brl }}/mês{% endif %}</div>
+<form method="post" action="{% url 'platform:company_change_plan' company.pk %}" data-confirm="Trocar o plano de {{ company }}?">{% csrf_token %}
+  {{ plan_form.next }}
+  {% include "partials/field.html" with field=plan_form.plan %}
+  {% include "partials/field.html" with field=plan_form.mode %}
+  {% include "partials/field.html" with field=plan_form.until %}
+  <button class="btn btn-primary btn-sm"><i class="bi bi-arrow-left-right me-1"></i>Trocar plano</button>
+</form>

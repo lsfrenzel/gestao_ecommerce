@@ -278,13 +278,17 @@ class SuperAdminTests(TestCase):
     def test_change_plan_and_suspend_company(self):
         plan = Plan.objects.create(name="Pro", features=[])
         self.client.force_login(self.root)
+        prefix = f"plano-{self.company.pk}"
+        self.client.post(reverse("platform:company_change_plan", args=[self.company.pk]),
+                         {f"{prefix}-plan": plan.pk, f"{prefix}-mode": "courtesy"})
         response = self.client.post(reverse("platform:company_update", args=[self.company.pk]),
-                                    {"plan": plan.pk, "status": "suspended", "suspended_reason": "Inadimplência"})
+                                    {"status": "suspended", "suspended_reason": "Inadimplência"})
         self.assertRedirects(response, reverse("platform:company_detail", args=[self.company.pk]))
         self.company.refresh_from_db()
         self.assertEqual((self.company.plan, self.company.status), (plan, "suspended"))
-        log = AuditLog.objects.get(action="platform.company_update")
-        self.assertEqual(log.details["depois"]["plano"], "Pro")
+        self.assertEqual(AuditLog.objects.get(action="platform.plan_change").details["depois"]["plano"], "Pro")
+        self.assertEqual(AuditLog.objects.get(action="platform.company_update").details["depois"]["situacao"],
+                         "suspended")
         # suspensão sem motivo é rejeitada
         self.client.post(reverse("platform:company_update", args=[self.company.pk]), {"status": "suspended"})
         self.assertEqual(AuditLog.objects.filter(action="platform.company_update").count(), 1)

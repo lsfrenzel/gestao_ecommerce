@@ -179,8 +179,14 @@ class CouponTests(TestCase):
             redeem_coupon(make_company(), self.coupon(code="OFF", is_active=False).code)
         restricted = self.coupon(code="SOPRO")
         restricted.plans.add(self.plan)
-        with self.assertRaisesMessage(CouponError, "plano"):
-            redeem_coupon(make_company(plan=Plan.objects.create(name="Outro", features=[])), restricted.code)
+        other_plan = Plan.objects.create(name="Outro", features=[])
+        # Escolhendo um plano não aceito (cadastro), o resgate é recusado...
+        with self.assertRaisesMessage(CouponError, "vale apenas para"):
+            redeem_coupon(make_company(plan=other_plan), restricted.code, plan=other_plan)
+        # ...mas uma empresa em outro plano pode resgatar para depois assinar o plano aceito.
+        company = make_company(plan=other_plan)
+        redeem_coupon(company, restricted.code)
+        self.assertEqual(company.effective_monthly_price, other_plan.monthly_price)  # plano atual: preço cheio
 
     def test_duration_ends_discount(self):
         redemption = redeem_coupon(self.company, self.coupon(duration_months=2).code)

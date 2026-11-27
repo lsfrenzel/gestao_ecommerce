@@ -48,10 +48,14 @@ def _add_months(start, months: int):
 
 @transaction.atomic
 def redeem_coupon(company: Company, code: str, *, user=None, request=None, by_platform: bool = False,
-                  replace: bool = False):
+                  replace: bool = False, plan: Plan | None = None):
     """
     Aplica um cupom à empresa. Uma empresa tem no máximo um cupom em vigor; com `replace=True`
     (apenas pela plataforma) o cupom atual é substituído.
+
+    `plan`: plano que a empresa está escolhendo (cadastro). Sem ele, a restrição de planos não bloqueia o
+    resgate — o desconto só entra no valor dos planos aceitos. Se a empresa já tem assinatura paga ativa,
+    o valor é atualizado no Mercado Pago; se isso falhar, o resgate é desfeito.
     """
     from django.utils import timezone
 
@@ -63,7 +67,7 @@ def redeem_coupon(company: Company, code: str, *, user=None, request=None, by_pl
     coupon = Coupon.objects.select_for_update().filter(code=code).first()
     if coupon is None:
         raise CouponError("Cupom não encontrado.")
-    reason = coupon.unavailable_reason(company)
+    reason = coupon.unavailable_reason(company, plan=plan)
     if reason:
         raise CouponError(reason)
     today = timezone.localdate()
@@ -83,7 +87,17 @@ def redeem_coupon(company: Company, code: str, *, user=None, request=None, by_pl
     log_action("coupon.redeem", request=request, actor=user, company=company, target=company,
                platform=by_platform, details={"cupom": coupon.code, "desconto": coupon.discount_label,
                                               "valido_ate": str(redemption.expires_at or "permanente")})
+    redemption.billing_note = _reprice(company, request=request, actor=user)
     return redemption
+
+
+def _reprice(company: Company, *, request=None, actor=None) -> str:
+    from apps.billing.services import BillingError, reprice_active_subscription
+
+    try:
+        return reprice_active_subscription(company, request=request, actor=actor)
+    except BillingError as exc:
+        raise CouponError(str(exc)) from exc  # desfaz o resgate/remoção (transação atômica)
 
 
 @transaction.atomic
@@ -100,6 +114,7 @@ def remove_coupon(company: Company, *, user=None, request=None) -> bool:
     current.save(update_fields=["is_active", "removed_at", "updated_at"])
     log_action("coupon.remove", request=request, actor=user, company=company, target=company, platform=True,
                details={"cupom": current.coupon.code})
+    _reprice(company, request=request, actor=user)
     return True
 
 

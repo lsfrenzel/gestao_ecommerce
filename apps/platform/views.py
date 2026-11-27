@@ -444,10 +444,15 @@ def coupon_toggle(request, pk):
 def company_coupon(request, pk):
     company = get_object_or_404(Company, pk=pk)
     if request.POST.get("action") == "remover":
-        if remove_coupon(company, user=request.user, request=request):
-            messages.success(request, "Cupom removido. A assinatura volta ao preço cheio do plano.")
+        try:
+            removed = remove_coupon(company, user=request.user, request=request)
+        except CouponError as exc:
+            messages.error(request, f"O cupom não foi removido: {exc}")
         else:
-            messages.info(request, "A empresa não tem cupom em vigor.")
+            if removed:
+                messages.success(request, "Cupom removido. A assinatura volta ao preço cheio do plano.")
+            else:
+                messages.info(request, "A empresa não tem cupom em vigor.")
         return redirect("platform:company_detail", pk=pk)
     form = ApplyCouponForm(request.POST)
     if form.is_valid():
@@ -457,9 +462,13 @@ def company_coupon(request, pk):
         except CouponError as exc:
             messages.error(request, str(exc))
         else:
-            messages.success(request, f"Cupom {redemption.coupon.code} aplicado: {redemption.coupon.discount_label} "
-                                      f"— assinatura de {format_brl(company.effective_monthly_price)} "
-                                      "por mês.")
+            coupon = redemption.coupon
+            if company.plan and coupon.applies_to(company.plan):
+                price = f"— assinatura do plano {company.plan.name} por {format_brl(company.effective_monthly_price)}/mês."
+            else:
+                price = f"— vale para: {coupon.plans_label} (o plano atual da empresa segue com preço cheio)."
+            messages.success(request, f"Cupom {coupon.code} aplicado: {coupon.discount_label} {price} "
+                                      f"{redemption.billing_note}".strip())
     else:
         messages.error(request, "Informe o código do cupom.")
     return redirect("platform:company_detail", pk=pk)

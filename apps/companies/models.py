@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -234,7 +234,7 @@ class Company(TimeStampedModel):
     def discount_percent(self) -> int:
         """Desconto efetivo (%) do cupom vigente sobre o plano atual (cupom de preço fixo convertido em %)."""
         redemption = self.active_redemption
-        if not redemption or self.plan is None:
+        if not redemption or self.plan is None or not redemption.coupon.applies_to(self.plan):
             return 0
         return redemption.coupon.effective_percent(self.plan.monthly_price)
 
@@ -244,7 +244,7 @@ class Company(TimeStampedModel):
         if self.plan is None:
             return Decimal("0")
         redemption = self.active_redemption
-        if redemption:
+        if redemption and redemption.coupon.applies_to(self.plan):
             return redemption.coupon.price_for(self.plan.monthly_price)
         return self.plan.monthly_price.quantize(Decimal("0.01"))
 
@@ -303,10 +303,23 @@ class Coupon(TimeStampedModel):
         return price.quantize(Decimal("0.01"))
 
     def effective_percent(self, full_price) -> int:
+        """Desconto em % arredondado para baixo: R$ 1,00 sobre R$ 299,90 é 99%, nunca “100% (gratuito)”."""
         full = Decimal(full_price or 0)
         if full <= 0:
             return 0
-        return int(((full - self.price_for(full)) / full * 100).to_integral_value())
+        return int(((full - self.price_for(full)) / full * 100).to_integral_value(rounding=ROUND_DOWN))
+
+    def applies_to(self, plan) -> bool:
+        """O cupom vale para este plano? (sem planos marcados = vale para todos)"""
+        if plan is None:
+            return False
+        accepted = [p.pk for p in self.plans.all()]
+        return not accepted or plan.pk in accepted
+
+    @property
+    def plans_label(self) -> str:
+        names = [p.name for p in self.plans.all()]
+        return ", ".join(names) if names else "todos os planos"
 
     @property
     def short_label(self) -> str:
@@ -334,8 +347,14 @@ class Coupon(TimeStampedModel):
             return "permanente"
         return f"{self.duration_months} {'mês' if self.duration_months == 1 else 'meses'}"
 
-    def unavailable_reason(self, company: "Company | None" = None) -> str | None:
-        """Motivo para o cupom não poder ser resgatado agora (None = disponível)."""
+    def unavailable_reason(self, company: "Company | None" = None, plan: "Plan | None" = None) -> str | None:
+        """
+        Motivo para o cupom não poder ser resgatado agora (None = disponível).
+
+        A restrição de planos é verificada contra o plano que a empresa VAI assinar (`plan`), não contra o
+        plano atual: uma empresa no teste grátis pode resgatar um cupom do plano Avançado e depois assiná-lo
+        (o desconto só entra no valor dos planos aceitos).
+        """
         if not self.is_active:
             return "Este cupom está desativado."
         if self.valid_until and self.valid_until < timezone.localdate():
@@ -345,8 +364,8 @@ class Coupon(TimeStampedModel):
         if company is not None:
             if self.redemptions.filter(company=company).exists():
                 return "Esta empresa já utilizou este cupom."
-            if self.plans.exists() and company.plan_id not in set(self.plans.values_list("id", flat=True)):
-                return "Este cupom não vale para o plano atual da empresa."
+        if plan is not None and not self.applies_to(plan):
+            return f"Este cupom vale apenas para: {self.plans_label}."
         return None
 
 

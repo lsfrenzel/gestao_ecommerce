@@ -17,7 +17,7 @@ from apps.billing import gateway
 from apps.billing.models import Subscription, SubscriptionPayment, WebhookEvent
 from apps.billing.services import apply_coupon_expirations
 from apps.companies.models import ApiToken, Company, Coupon, Plan
-from apps.companies.services import redeem_coupon
+from apps.companies.services import CouponError, redeem_coupon, remove_coupon
 
 from .factories import add_member, make_company, make_user
 
@@ -434,3 +434,120 @@ class FixedPriceCouponTests(BillingTestCase):
         page = self.client.get(reverse("companies:subscription"))
         self.assertContains(page, "preço fixo de R$ 1,00/mês")
         self.assertContains(page, "R$ 1,00")
+
+
+class AdvancedPlanCouponTests(BillingTestCase):
+    """Cupom restrito a um plano (ex.: Avançado por R$ 1,00) em todos os caminhos de uso."""
+
+    def setUp(self):
+        super().setUp()
+        self.advanced = Plan.objects.create(name="Avançado", monthly_price=D("299.90"), features=[], is_active=True)
+        self.coupon = Coupon.objects.create(code="AVANCADO1", discount_percent=0, fixed_price=D("1.00"))
+        self.coupon.plans.add(self.advanced)
+        self.root = make_user(email="root-avancado@exemplo.test", is_superuser=True, is_staff=True)
+
+    def trial_company(self):
+        company = make_company(plan=self.pro)
+        company.start_trial(self.pro)
+        company.save()
+        return company
+
+    def test_trial_company_redeems_and_subscribes_advanced_for_one_real(self):
+        company = self.trial_company()
+        self.client.force_login(company.owner)
+        response = self.client.post(reverse("companies:subscription"), {"code": "avancado1"}, follow=True)
+        self.assertContains(response, "vale para: Avançado")
+        quotes = {q["plan"].name: q for q in response.context["plans"]}
+        self.assertEqual(quotes["Avançado"]["amount"], D("1.00"))
+        self.assertEqual(quotes["Avançado"]["discount_percent"], 99)  # nunca "100% (gratuito)"
+        self.assertEqual(quotes["Profissional"]["amount"], D("129.90"))  # cupom não vale para outro plano
+        self.assertEqual(company.effective_monthly_price, D("129.90"))  # plano atual: preço cheio
+        with mock.patch(GW + "_request", return_value=preapproval("pre-av")) as req:
+            self.client.post(reverse("billing:subscribe"), {"plan": self.advanced.pk})
+        payload = req.call_args.args[2]
+        self.assertEqual(payload["auto_recurring"]["transaction_amount"], 1.0)
+        sub = Subscription.objects.get(company=company)
+        self.assertEqual((sub.plan, sub.amount, sub.full_amount), (self.advanced, D("1.00"), D("299.90")))
+
+    def test_onboarding_with_advanced_plan_and_coupon(self):
+        user = make_user()
+        self.client.force_login(user)
+        with mock.patch(GW + "_request", return_value=preapproval("pre-on")) as req:
+            self.client.post(reverse("companies:onboarding"), {
+                "trade_name": "Loja R$1", "segment": "moda", "plan_choice": str(self.advanced.pk),
+                "coupon_code": "AVANCADO1"})
+        company = Company.objects.get(trade_name="Loja R$1")
+        self.assertTrue(company.coupon_redemptions.filter(coupon=self.coupon, is_active=True).exists())
+        self.assertEqual(req.call_args.args[2]["auto_recurring"]["transaction_amount"], 1.0)
+
+    def test_onboarding_with_other_plan_rejects_coupon(self):
+        self.client.force_login(make_user())
+        with mock.patch(GW + "_request", return_value=preapproval("pre-x")) as req:
+            response = self.client.post(reverse("companies:onboarding"), {
+                "trade_name": "Loja Pro", "segment": "moda", "plan_choice": str(self.pro.pk),
+                "coupon_code": "AVANCADO1"}, follow=False)
+        company = Company.objects.get(trade_name="Loja Pro")
+        self.assertFalse(company.coupon_redemptions.exists())
+        self.assertEqual(req.call_args.args[2]["auto_recurring"]["transaction_amount"], 129.9)
+        self.assertEqual(response.status_code, 302)
+
+    def test_platform_applies_advanced_coupon_to_trial_company(self):
+        company = self.trial_company()
+        self.client.force_login(self.root)
+        response = self.client.post(reverse("platform:company_coupon", args=[company.pk]),
+                                    {"code": "AVANCADO1"}, follow=True)
+        self.assertContains(response, "vale para: Avançado")
+        self.assertTrue(company.coupon_redemptions.filter(is_active=True).exists())
+
+
+class ActiveSubscriptionCouponTests(BillingTestCase):
+    """Cupom aplicado/removido com assinatura paga já ativa: o valor muda também no Mercado Pago."""
+
+    def setUp(self):
+        super().setUp()
+        self.company = make_company(plan=self.pro)
+        self.company.status = Company.Status.ACTIVE
+        self.company.save()
+        self.sub = Subscription.objects.create(company=self.company, plan=self.pro, full_amount=D("129.90"),
+                                               amount=D("129.90"), status=Subscription.Status.AUTHORIZED,
+                                               mp_preapproval_id="pre-ativa", payer_email="a@b.test")
+        Coupon.objects.create(code="METADE", discount_percent=50)
+        Coupon.objects.create(code="UMREAL", discount_percent=0, fixed_price=D("1.00"))
+        Coupon.objects.create(code="GRATIS", discount_percent=100)
+
+    def test_redeem_updates_amount_at_mercado_pago(self):
+        with mock.patch(GW + "update_amount") as update:
+            redemption = redeem_coupon(self.company, "UMREAL")
+        update.assert_called_once_with("pre-ativa", D("1.00"))
+        self.sub.refresh_from_db()
+        self.assertEqual((self.sub.amount, self.sub.coupon_redemption), (D("1.00"), redemption))
+        self.assertIn("R$ 1,00", redemption.billing_note)
+
+    def test_gateway_failure_undoes_the_redemption(self):
+        with mock.patch(GW + "update_amount", side_effect=gateway.GatewayError("fora do ar")):
+            with self.assertRaisesMessage(CouponError, "Mercado Pago"):
+                redeem_coupon(self.company, "METADE")
+        self.assertFalse(self.company.coupon_redemptions.exists())
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.amount, D("129.90"))
+
+    def test_remove_restores_full_price(self):
+        with mock.patch(GW + "update_amount"):
+            redeem_coupon(self.company, "METADE")
+        with mock.patch(GW + "update_amount") as update:
+            self.assertTrue(remove_coupon(self.company))
+        update.assert_called_once_with("pre-ativa", D("129.90"))
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.amount, D("129.90"))
+
+    def test_hundred_percent_does_not_touch_active_subscription(self):
+        with mock.patch(GW + "update_amount") as update:
+            redemption = redeem_coupon(self.company, "GRATIS")
+        update.assert_not_called()
+        self.assertIn("nova assinatura", redemption.billing_note)
+
+    def test_subscription_page_message_includes_new_charge(self):
+        self.client.force_login(self.company.owner)
+        with mock.patch(GW + "update_amount"):
+            response = self.client.post(reverse("companies:subscription"), {"code": "METADE"}, follow=True)
+        self.assertContains(response, "A cobrança mensal no Mercado Pago passou para R$ 64,95")

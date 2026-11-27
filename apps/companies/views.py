@@ -38,7 +38,7 @@ def onboarding(request):
         messages.success(request, f"Empresa “{company}” cadastrada. Bem-vindo(a)!")
         if coupon_code:
             try:
-                redemption = redeem_coupon(company, coupon_code, user=request.user, request=request)
+                redemption = redeem_coupon(company, coupon_code, user=request.user, request=request, plan=plan)
             except CouponError as exc:
                 messages.warning(request, f"A empresa foi criada, mas o cupom não pôde ser aplicado: {exc}")
             else:
@@ -103,8 +103,10 @@ def subscription(request):
         except CouponError as exc:
             form.add_error("code", str(exc))
         else:
-            messages.success(request, f"Cupom {redemption.coupon.code} aplicado: "
-                                      f"{redemption.coupon.discount_label} na assinatura.")
+            coupon = redemption.coupon
+            scope = "" if not coupon.plans.exists() else f" (vale para: {coupon.plans_label})"
+            messages.success(request, f"Cupom {coupon.code} aplicado: {coupon.discount_label}{scope}. "
+                                      f"{redemption.billing_note}".strip())
             return redirect("companies:subscription")
     sub = current_subscription(company)
     plans = [quote(company, p) for p in Plan.objects.filter(is_active=True).order_by("monthly_price", "name")]

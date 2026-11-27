@@ -72,7 +72,7 @@
   <div class="col-lg-5">
     <div class="card mb-3"><div class="card-header">Cupom de desconto</div><div class="card-body">
       {% if redemption %}
-      <div class="alert alert-success py-2 small mb-0"><i class="bi bi-ticket-perforated me-1"></i>Cupom <strong>{{ redemption.coupon.code }}</strong>: {{ redemption.coupon.discount_label }} {% if redemption.expires_at %}até {{ redemption.expires_at|date:"d/m/Y" }}{% else %}permanente{% endif %}. O desconto já aparece nos preços acima.</div>
+      <div class="alert alert-success py-2 small mb-0"><i class="bi bi-ticket-perforated me-1"></i>Cupom <strong>{{ redemption.coupon.code }}</strong>: {{ redemption.coupon.discount_label }} {% if redemption.expires_at %}até {{ redemption.expires_at|date:"d/m/Y" }}{% else %}permanente{% endif %}{% if redemption.coupon.plans.exists %}, válido para: <strong>{{ redemption.coupon.plans_label }}</strong>{% endif %}. O desconto já aparece nos preços acima.</div>
       {% else %}
       <form method="post" novalidate>{% csrf_token %}
         {% for field in form %}{% include "partials/field.html" %}{% endfor %}

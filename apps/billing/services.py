@@ -24,6 +24,7 @@ from django.utils.dateparse import parse_datetime
 
 from apps.companies.models import Company, Plan
 from apps.core.audit import log_action
+from apps.core.money import format_brl
 
 from . import gateway
 from .models import Subscription, SubscriptionPayment
@@ -57,7 +58,7 @@ def quote(company: Company, plan: Plan) -> dict:
     full = plan.monthly_price
     redemption = company.active_redemption
     until = redemption.expires_at if redemption else None
-    if redemption and redemption.coupon.plans.exists() and not redemption.coupon.plans.filter(pk=plan.pk).exists():
+    if redemption and not redemption.coupon.applies_to(plan):
         until, redemption = None, None  # cupom não vale para este plano
     first_charge = None
     if company.status == Company.Status.TRIAL and company.trial_ends_at and company.trial_ends_at >= today:
@@ -223,6 +224,38 @@ def cancel_subscription(company: Company, *, user, request=None) -> Subscription
         _deactivate(sub)
     log_action("billing.cancel", request=request, actor=user, company=company, target=sub)
     return sub
+
+
+def reprice_active_subscription(company: Company, *, request=None, actor=None) -> str:
+    """
+    Ajusta no Mercado Pago o valor de uma assinatura JÁ ATIVA depois que um cupom é aplicado ou removido.
+
+    Sem isso a tela mostraria o desconto, mas a cobrança mensal continuaria com o valor antigo.
+    Retorna uma frase para a tela ("" quando não há assinatura paga ativa). Levanta BillingError se o
+    Mercado Pago não aceitar a alteração (quem chama desfaz o resgate/remoção).
+    """
+    sub = current_subscription(company)
+    if not sub or sub.status != S.AUTHORIZED or not sub.mp_preapproval_id:
+        return ""
+    q = quote(company, sub.plan)
+    if q["free"] or (q["redemption"] and q["amount"] == q["full_amount"] and q["discount_until"]):
+        # 100% (permanente ou por prazo) não cabe numa assinatura recorrente já ativa (valor > 0 no Mercado Pago).
+        return ("A assinatura atual continua com o valor de hoje: cupons de 100% valem para uma nova assinatura. "
+                "Cancele a atual e assine novamente para usar o cupom.")
+    if q["amount"] == sub.amount:
+        return ""
+    try:
+        gateway.update_amount(sub.mp_preapproval_id, q["amount"])
+    except gateway.GatewayError as exc:
+        raise BillingError(f"Não foi possível atualizar o valor da assinatura no Mercado Pago agora ({exc}). "
+                           "Tente novamente em instantes.") from exc
+    old = sub.amount
+    sub.amount, sub.discount_percent = q["amount"], q["discount_percent"]
+    sub.discount_until, sub.coupon_redemption = q["discount_until"], q["redemption"]
+    sub.save(update_fields=["amount", "discount_percent", "discount_until", "coupon_redemption", "updated_at"])
+    log_action("billing.reprice", request=request, actor=actor, company=company, target=sub,
+               details={"de": str(old), "para": str(q["amount"])})
+    return f"A cobrança mensal no Mercado Pago passou para {format_brl(q['amount'])}."
 
 
 def apply_coupon_expirations() -> int:

@@ -133,6 +133,8 @@ class RateLimitedPasswordResetView(auth_views.PasswordResetView):
     success_url = reverse_lazy("accounts:password_reset_done")
 
     def post(self, request, *args, **kwargs):
+        if not settings.EMAIL_DELIVERY_AVAILABLE:
+            return self.get(request, *args, **kwargs)  # nada seria entregue: mostra o aviso
         ip = client_ip(request) or "?"
         email = (request.POST.get("email") or "").strip().lower()
         limit = settings.PASSWORD_RESET_RATE_LIMIT
@@ -146,6 +148,7 @@ class RateLimitedPasswordResetView(auth_views.PasswordResetView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+        ctx["email_unavailable"] = not settings.EMAIL_DELIVERY_AVAILABLE
         return ctx
 
     def form_valid(self, form):

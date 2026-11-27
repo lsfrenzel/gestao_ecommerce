@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
 from django.core.mail import send_mail
@@ -9,6 +11,8 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
+
+logger = logging.getLogger(__name__)
 
 
 def generate_provisional_password() -> str:
@@ -42,11 +46,16 @@ def password_link(user) -> str:
     return settings.SITE_URL + reverse("accounts:password_reset_confirm", kwargs={"uidb64": uid, "token": token})
 
 
-def send_access_email(user, *, invited_by=None, company=None, reason: str = "invite") -> None:
+def send_access_email(user, *, invited_by=None, company=None, reason: str = "invite") -> bool:
     """
     Envia um link de uso único para o usuário definir a senha.
     Nunca envia senha por e-mail e nunca expõe a senha a administradores.
+    Retorna False se o e-mail não pôde ser enviado (envio não configurado ou recusado pelo provedor),
+    para a tela não afirmar que o convite foi entregue.
     """
+    if not settings.EMAIL_DELIVERY_AVAILABLE:
+        logger.warning("E-mail de acesso não enviado: envio de e-mail não configurado.")
+        return False
     context = {
         "user": user,
         "link": password_link(user),
@@ -59,4 +68,9 @@ def send_access_email(user, *, invited_by=None, company=None, reason: str = "inv
     subject = (f"Convite para acessar {company or settings.PLATFORM_NAME}" if reason == "invite"
                else f"Redefinição de acesso — {settings.PLATFORM_NAME}")
     body = render_to_string("emails/access_link.txt", context)
-    send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=False)
+    try:
+        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=False)
+    except Exception:  # noqa: BLE001 — SMTP/HTTP: qualquer falha vira aviso na tela, nunca erro 500
+        logger.exception("Falha ao enviar e-mail de acesso para o usuário %s", user.pk)
+        return False
+    return True

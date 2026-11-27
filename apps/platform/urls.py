@@ -6,6 +6,7 @@ app_name = "platform"
 
 urlpatterns = [
     path("", views.home, name="home"),
+    path("email/teste/", views.email_test, name="email_test"),
     path("usuarios/", views.users, name="users"),
     path("usuarios/convidar/", views.user_invite, name="user_invite"),
     path("usuarios/cadastrar/", views.user_create, name="user_create"),

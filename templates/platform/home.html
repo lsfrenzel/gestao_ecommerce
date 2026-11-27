@@ -23,6 +23,22 @@
     {% endif %}
   </div>
 </div></div>
+<div class="card mb-3 {% if not email.provider %}border-danger-subtle{% endif %}"><div class="card-body d-flex flex-wrap gap-3 align-items-center">
+  <div class="flex-grow-1">
+    <div class="fw-semibold text-navy"><i class="bi bi-envelope me-1"></i>E-mails — recuperação de senha e convites</div>
+    {% if email.provider %}
+      <div class="small"><span class="badge status-ok">{% if email.provider == "resend" %}Resend (API HTTPS){% else %}SMTP{% endif %}</span>
+        Remetente: <code>{{ email.from_email }}</code>
+        {% if email.sandbox_sender %}· <span class="text-warning">remetente de teste do Resend: só entrega para o e-mail dono da conta Resend. Verifique um domínio e defina DEFAULT_FROM_EMAIL.</span>{% endif %}
+        {% if email.provider == "smtp" %}· <span class="text-warning">o Railway bloqueia SMTP no plano Hobby; prefira RESEND_API_KEY.</span>{% endif %}</div>
+    {% else %}
+      <div class="small text-danger"><strong>Não configurado:</strong> e-mails não são entregues, então "Esqueci minha senha" e convites por e-mail ficam indisponíveis.
+        Crie uma chave em resend.com, cadastre <code>RESEND_API_KEY</code> (e <code>DEFAULT_FROM_EMAIL</code> com um domínio verificado) nas Variables do Railway e faça o redeploy.
+        Enquanto isso, use <strong>senha provisória</strong> na ficha do usuário.</div>
+    {% endif %}
+  </div>
+  {% if email.available %}<form method="post" action="{% url 'platform:email_test' %}">{% csrf_token %}<button class="btn btn-sm btn-outline-primary"><i class="bi bi-send me-1"></i>Enviar e-mail de teste</button></form>{% endif %}
+</div></div>
 <div class="row g-3 mb-3">
   <div class="col-lg-4"><div class="card h-100"><div class="card-header">Novos cadastros por mês</div><div class="card-body"><div class="chart-box sm"><canvas id="ch-signups"></canvas></div></div></div></div>
   <div class="col-lg-4"><div class="card h-100"><div class="card-header">Acessos por dia (30 dias)</div><div class="card-body"><div class="chart-box sm"><canvas id="ch-logins"></canvas></div></div></div></div>

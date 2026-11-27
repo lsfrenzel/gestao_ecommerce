@@ -95,8 +95,36 @@ def home(request):
         "pending": Subscription.objects.filter(status=Subscription.Status.PENDING).count(),
         "last_webhook": WebhookEvent.objects.first(),
     }
+    email = {"provider": dj_settings.EMAIL_PROVIDER, "available": dj_settings.EMAIL_DELIVERY_AVAILABLE,
+             "from_email": dj_settings.DEFAULT_FROM_EMAIL,
+             "sandbox_sender": "onboarding@resend.dev" in dj_settings.DEFAULT_FROM_EMAIL}
     return render(request, "platform/home.html", {"stats": stats, "by_plan": by_plan, "chart": chart,
-                                                  "recent": recent, "payments": payments})
+                                                  "recent": recent, "payments": payments, "email": email})
+
+
+@superadmin_required
+@require_POST
+def email_test(request):
+    """Envia um e-mail de teste para o próprio SUPER ADMIN e mostra se o provedor aceitou."""
+    from django.conf import settings as dj_settings
+    from django.core.mail import send_mail
+
+    if not dj_settings.EMAIL_DELIVERY_AVAILABLE:
+        messages.error(request, "Envio de e-mail não configurado: cadastre RESEND_API_KEY no Railway e faça o redeploy.")
+        return redirect("platform:home")
+    try:
+        send_mail(f"Teste de e-mail — {dj_settings.PLATFORM_NAME}",
+                  "Este é um e-mail de teste enviado pelo painel SUPER ADMIN. Se você o recebeu, a recuperação de "
+                  "senha e os convites por e-mail estão funcionando.",
+                  dj_settings.DEFAULT_FROM_EMAIL, [request.user.email], fail_silently=False)
+    except Exception as exc:  # noqa: BLE001 — mostra o motivo da recusa ao SUPER ADMIN
+        log_action("platform.email_test", request=request, platform=True, details={"enviado": False})
+        messages.error(request, f"O provedor recusou o envio: {str(exc)[:200]}")
+    else:
+        log_action("platform.email_test", request=request, platform=True, details={"enviado": True})
+        messages.success(request, f"E-mail de teste enviado para {request.user.email}. Confira a caixa de entrada "
+                                  "e o spam.")
+    return redirect("platform:home")
 
 
 @superadmin_required
@@ -157,9 +185,13 @@ def user_block(request, pk):
 def user_access_link(request, pk):
     """Envia link seguro de definição/redefinição de senha. A senha nunca é exibida ao administrador."""
     user = get_object_or_404(User, pk=pk, is_active=True)
-    send_access_email(user, reason="invite" if not user.has_usable_password() else "reset")
-    log_action("platform.user_access_link", request=request, target=user, platform=True)
-    messages.success(request, f"Link de acesso enviado para {user.email}.")
+    sent = send_access_email(user, reason="invite" if not user.has_usable_password() else "reset")
+    log_action("platform.user_access_link", request=request, target=user, platform=True,
+               details={"enviado": sent})
+    if sent:
+        messages.success(request, f"Link de acesso enviado para {user.email}.")
+    else:
+        messages.error(request, "O e-mail não pôde ser enviado (envio de e-mails não configurado ou recusado). Gere uma senha provisória na ficha do usuário.")
     return redirect("platform:user_detail", pk=pk)
 
 
@@ -179,8 +211,11 @@ def user_invite(request):
                                               role=form.cleaned_data.get("role") or Membership.Role.OPERATOR)
                 log_action("platform.user_invite", request=request, target=user, platform=True,
                            details={"empresa": str(company or "")})
-            send_access_email(user, invited_by=request.user, company=company)
-            messages.success(request, f"Convite enviado para {email}.")
+            if send_access_email(user, invited_by=request.user, company=company):
+                messages.success(request, f"Convite enviado para {email}.")
+            else:
+                messages.warning(request, f"Usuário {email} criado, mas o convite não pôde ser enviado por e-mail. "
+                                          "Gere uma senha provisória abaixo e repasse por um canal seguro.")
             return redirect("platform:user_detail", pk=user.pk)
     return render(request, "platform/form.html", {"form": form, "title": "Convidar usuário",
                                                   "back": "platform:users"})

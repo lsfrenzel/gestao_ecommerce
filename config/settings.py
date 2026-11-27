@@ -341,7 +341,13 @@ PASSWORD_RESET_RATE_WINDOW = env_int("PASSWORD_RESET_RATE_WINDOW", 60 * 60)
 # ---------------------------------------------------------------------------
 # E-mail
 # ---------------------------------------------------------------------------
-if env("EMAIL_HOST"):
+# No Railway (plano Hobby) o SMTP de saída é bloqueado: use RESEND_API_KEY (envio por HTTPS).
+RESEND_API_KEY = _credential("RESEND_API_KEY")
+if RESEND_API_KEY:
+    EMAIL_PROVIDER = "resend"
+    EMAIL_BACKEND = "apps.core.email_backends.ResendEmailBackend"
+elif env("EMAIL_HOST"):
+    EMAIL_PROVIDER = "smtp"
     EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
     EMAIL_HOST = env("EMAIL_HOST")
     EMAIL_PORT = env_int("EMAIL_PORT", 587)
@@ -351,9 +357,20 @@ if env("EMAIL_HOST"):
     EMAIL_USE_SSL = env_bool("EMAIL_USE_SSL", False)
     EMAIL_TIMEOUT = 15
 else:
+    EMAIL_PROVIDER = ""
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
-DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "nao-responda@localhost")
+# Remetente: precisa ser de um domínio verificado no provedor. Sem domínio próprio, o Resend aceita
+# onboarding@resend.dev (entrega apenas para o e-mail dono da conta Resend — útil só para testes).
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL") or (
+    f"{PLATFORM_NAME} <onboarding@resend.dev>" if RESEND_API_KEY else "nao-responda@localhost")
 SERVER_EMAIL = DEFAULT_FROM_EMAIL
+# Em produção sem provedor, os e-mails iriam só para o log: as telas avisam em vez de dizer "enviamos".
+EMAIL_DELIVERY_AVAILABLE = bool(EMAIL_PROVIDER) or not PRODUCTION
+if PRODUCTION and not EMAIL_PROVIDER:
+    import sys
+
+    print("AVISO: envio de e-mail não configurado (RESEND_API_KEY ou EMAIL_HOST). Recuperação de senha e "
+          "convites por e-mail ficam indisponíveis.", file=sys.stderr)
 
 # ---------------------------------------------------------------------------
 # Logs (JSON em produção, sem dados sensíveis)

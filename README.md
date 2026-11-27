@@ -158,7 +158,11 @@ Localmente os testes rodam em SQLite se `DATABASE_URL` não estiver definida; o 
    - `DJANGO_SECRET_KEY` (gere com `python -c "import secrets; print(secrets.token_urlsafe(64))"`)
    - `DJANGO_DEBUG=0`
    - `DJANGO_ALLOWED_HOSTS` e `DJANGO_CSRF_TRUSTED_ORIGINS` (o domínio `*.up.railway.app` é incluído automaticamente)
-   - E-mail SMTP (`EMAIL_HOST`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `DEFAULT_FROM_EMAIL`) para recuperação de senha e convites
+   - E-mail para recuperação de senha e convites: `RESEND_API_KEY` + `DEFAULT_FROM_EMAIL` (domínio verificado no
+     Resend). O Railway bloqueia SMTP no plano Hobby, por isso o envio é feito pela API HTTPS do Resend. SMTP
+     (`EMAIL_HOST`…) continua aceito em servidores que o permitem. Sem provedor, "Esqueci minha senha" avisa que
+     está indisponível (em vez de fingir que enviou) e o SUPER ADMIN pode gerar senha provisória. Teste no painel
+     SUPER ADMIN → quadro "E-mails" → **Enviar e-mail de teste**.
 4. **Imagens dos produtos (armazenamento persistente):** o disco do container é efêmero.
    - **Cloudinary (recomendado):** no painel do Cloudinary, em *API Keys*, copie a **API environment variable**
      e cadastre `CLOUDINARY_URL=cloudinary://API_KEY:API_SECRET@CLOUD_NAME` (só o valor, sem repetir o nome).

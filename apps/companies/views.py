@@ -188,8 +188,10 @@ def invite_member(request):
             log_action("member.invite", request=request, target=user,
                        details={"perfil": membership.role, "novo_usuario": created})
         if created or not user.has_usable_password():
-            send_access_email(user, invited_by=request.user, company=company)
-            messages.success(request, f"Convite enviado para {email}. O link permite definir a senha.")
+            if send_access_email(user, invited_by=request.user, company=company):
+                messages.success(request, f"Convite enviado para {email}. O link permite definir a senha.")
+            else:
+                messages.warning(request, f"{email} foi adicionado(a) à equipe, mas o e-mail não pôde ser enviado. Peça ao suporte da plataforma uma senha provisória para essa pessoa.")
         else:
             messages.success(request, f"{user} foi adicionado(a) à equipe. Ele(a) já possui senha.")
         return redirect("companies:team")
@@ -226,10 +228,14 @@ def edit_member(request, pk):
 @require_POST
 def resend_invite(request, pk):
     membership = get_object_or_404(Membership, pk=pk, company=request.company, is_active=True)
-    send_access_email(membership.user, invited_by=request.user, company=request.company,
-                      reason="invite" if not membership.user.has_usable_password() else "reset")
-    log_action("member.access_link", request=request, target=membership.user)
-    messages.success(request, f"Link de acesso enviado para {membership.user.email}.")
+    sent = send_access_email(membership.user, invited_by=request.user, company=request.company,
+                             reason="invite" if not membership.user.has_usable_password() else "reset")
+    log_action("member.access_link", request=request, target=membership.user, details={"enviado": sent})
+    if sent:
+        messages.success(request, f"Link de acesso enviado para {membership.user.email}.")
+    else:
+        messages.error(request, "O link de acesso não pôde ser enviado por e-mail. Peça ao suporte da plataforma "
+                                "uma senha provisória para essa pessoa.")
     return redirect("companies:team")
 
 
